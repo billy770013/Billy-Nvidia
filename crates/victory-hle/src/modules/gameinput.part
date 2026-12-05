@@ -1,0 +1,155 @@
+//! Observe the focused slot-zero pad for F1 and route button edges to its open menu.
+use std::time::{Duration, Instant};
+use victory_gpu::SettingsPadMode;
+
+use super::{
+    A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK,
+    UP, X, Y,
+};
+
+const STICKS: u32 = LEFT_STICK | RIGHT_STICK;
+const NAVIGATION: u32 = UP | DOWN | LEFT | RIGHT | A | B;
+const CHORD_WINDOW: Duration = Duration::from_millis(250);
+const TOGGLE: u16 = 0x70; // VK_F1
+
+/// Le mod menu (BillyCheat) s'ouvre sur L1 + R1 ensemble : aucun des deux
+/// seul, car ils servent au jeu, et la paire ne veut rien dire dans GTA.
+const BILLY_CHORD: u32 = LEFT_SHOULDER | RIGHT_SHOULDER;
+/// Il prend les memes boutons que le menu des reglages, plus X et Y, qui
+/// valident ou refusent une fonction dans la page des ESSAIS.
+const BILLY_NAVIGATION: u32 = NAVIGATION | X | Y;
+
+#[derive(Default)]
+pub(super) struct MenuPad {
+    previous: Option<u32>,
+    chord_armed: bool,
+    first_click: Option<Instant>,
+    captured: u32,
+}
+
+impl MenuPad {
+    /// Cancel outstanding actions and forget edges on disconnect, owner change or focus loss.
+    pub(super) fn disconnected(&mut self, notify: impl FnOnce(Option<u16>)) {
+        if self.previous.take().is_some() {
+            notify(None);
+            // Le mod menu aussi : sinon un appui non lu resterait en attente
+            // et partirait au retour, longtemps apres le geste.
+            victory_gpu::modmenu_pad_key(None);
+        }
+        self.captured = 0;
+    }
+
+    // Time qualifies only the overlay shortcut. Each stick bit passes through on every sample.
+    fn shortcut(&mut self, sticks: u32, previous: u32, clock: impl FnOnce() -> Instant) -> bool {
+        if sticks == 0 {
+            self.chord_armed = true;
+            self.first_click = None;
+        } else if self.chord_armed && sticks != previous {
+            if sticks != STICKS {
+                self.first_click = Some(clock());
+            } else {
+                self.chord_armed = false;
+                return self.first_click.is_none_or(|first| {
+                    clock().saturating_duration_since(first) <= CHORD_WINDOW
+                });
+            }
+        }
+        false
+    }
+
+    pub(super) fn filter(
+        &mut self,
+        pad: &mut Option<PadState>,
+        mode: SettingsPadMode,
+        context: impl FnOnce() -> (bool, bool, bool),
+        clock: impl FnOnce() -> Instant,
+        notify: impl FnOnce(Option<u16>),
+    ) {
+        if mode == SettingsPadMode::Off {
+            return;
+        }
+        let Some(pad) = pad else {
+            self.disconnected(notify);
+            return;
+        };
+        let (focused, open, pending) = context();
+        if !focused {
+            self.disconnected(notify);
+            return;
+        }
+        let buttons = pad.buttons;
+        let sticks = buttons & STICKS;
+        let Some(previous) = self.previous.replace(buttons) else {
+            self.first_click = None;
+            self.chord_armed = sticks == 0;
+            return;
+        };
+        let pressed = buttons & !previous & NAVIGATION;
+        self.captured &= buttons;
+        if mode == SettingsPadMode::StickShortcut && self.shortcut(sticks, previous & STICKS, clock) {
+            notify(Some(TOGGLE));
+        } else if open && !pending && pressed != 0 {
+            self.captured |= pressed;
+            // Settings can be saved immediately. Require a single navigation button.
+            let key = match buttons & NAVIGATION {
+                UP => Some(0x26),    // VK_UP
+                DOWN => Some(0x28),  // VK_DOWN
+                LEFT => Some(0x25),  // VK_LEFT
+                RIGHT => Some(0x27), // VK_RIGHT
+                A => Some(0x0d),     // VK_RETURN
+                B => Some(0x1b),     // VK_ESCAPE
+                _ => None,
+            };
+            if let Some(key) = key {
+                notify(Some(key));
+            }
+        }
+        self.billy(buttons, previous, open);
+        pad.buttons &= !self.captured;
+    }
+
+    /// Le mod menu. Il passe apres le menu des reglages : tant que celui-ci
+    /// est ouvert (`settings`), il ne touche a rien, sinon les deux liraient
+    /// les memes boutons.
+    ///
+    /// Les boutons employes rejoignent `captured`, donc ils sont retires de
+    /// ce que le jeu recoit : appuyer sur A pour valider ne fait pas tirer.
+    fn billy(&mut self, buttons: u32, previous: u32, settings: bool) {
+        if settings {
+            return;
+        }
+        // L1 + R1 : la paire vient de se fermer, pas un seul des deux.
+        let paire = |b: u32| b & BILLY_CHORD == BILLY_CHORD;
+        if paire(buttons) && !paire(previous) {
+            self.captured |= BILLY_CHORD;
+            victory_gpu::modmenu_toggle();
+            return;
+        }
+        if !victory_gpu::modmenu_open() {
+            return;
+        }
+        let pressed = buttons & !previous & BILLY_NAVIGATION;
+        if pressed == 0 {
+            return;
+        }
+        self.captured |= pressed;
+        // Un seul bouton a la fois : deux ensemble ne veulent rien dire.
+        let key = match buttons & BILLY_NAVIGATION {
+            UP => Some(0x26),     // VK_UP
+            DOWN => Some(0x28),   // VK_DOWN
+            LEFT => Some(0x25),   // VK_LEFT
+            RIGHT => Some(0x27),  // VK_RIGHT
+            A => Some(0x0d),      // VK_RETURN
+            B => Some(0x08),      // VK_BACK, le retour arriere
+            X => Some(0x56),      // V, « elle marche »
+            Y => Some(0x52),      // R, « elle ne fait rien »
+            _ => None,
+        };
+        if let Some(key) = key {
+            victory_gpu::modmenu_pad_key(Some(key));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
