@@ -38,7 +38,7 @@ Tout est réglé pour **cette machine précise** (profil low-end : peu de VRAM, 
 | Pièce | Détail |
 |:--|:--|
 | 🎮 **Carte graphique** | NVIDIA **GeForce RTX 5050** · **8 Go** de VRAM |
-| 🧠 **Processeur** | AMD **Ryzen** (Zen 3) · ~3,6 GHz |
+| 🧠 **Processeur** | AMD **Ryzen 5 5500** (Zen 3) · 6 cœurs / 12 threads · ~3,6 GHz |
 | 📦 **Mémoire** | **16 Go** de RAM |
 | 🪟 **Système** | **Windows 11** Professionnel |
 
